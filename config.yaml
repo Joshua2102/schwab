@@ -1,0 +1,45 @@
+# Schwab day-trading bot settings.
+# Every number here is a SAFETY LIMIT or a strategy knob. Start small.
+
+trading:
+  # dry_run = real Schwab prices, FAKE orders (nothing is sent to Schwab).
+  # live    = real orders with real money. Also requires the env var
+  #           SCHWAB_LIVE_CONFIRM=I_UNDERSTAND, or the bot refuses to start.
+  mode: dry_run
+  dry_run_starting_cash: 25000      # pretend account size for dry runs
+  dry_run_slippage_bps: 2           # 2 bps = 0.02% worse than bid/ask on every fill
+
+strategy:
+  # "Market intraday momentum" (Gao, Han, Li & Zhou, J. Financial Economics 2018):
+  # the first half hour (yesterday's close -> 10:00) predicts the LAST half hour.
+  # Up morning -> buy 30 min before the close, sell just before the bell.
+  name: intraday_momentum
+  symbol: SPY
+  long_only: true                   # true = never short (works in a cash account)
+  min_signal_pct: 0.0               # skip days where |morning move| is smaller than this
+  entry_minutes_before_close: 30
+  exit_minutes_before_close: 2
+
+risk:
+  risk_per_trade_pct: 0.5           # lose at most 0.5% of the account if the stop hits
+  stop_loss_pct: 0.75               # stop price distance from entry (% of price)
+  max_position_dollars: 2000        # hard cap per position, regardless of account size
+  max_position_pct_of_equity: 50    # and never more than half the account
+  daily_loss_limit_pct: 2.0         # down 2% on the day -> flatten + stop for the day
+  max_drawdown_pct: 10.0            # down 10% from the peak -> bot locks itself until you reset it
+  max_trades_per_day: 3             # entries per day (the bot's own cap now that PDT is gone)
+  max_orders_per_minute: 5          # runaway-loop protection (Knight Capital lesson)
+  max_quote_age_seconds: 15         # refuse to trade on stale prices
+  kill_switch_file: STOP_TRADING    # create this file in the bot folder = instant flatten + halt
+
+schwab:
+  callback_url: https://127.0.0.1:8182
+  # Keep the token OUT of OneDrive and out of git.
+  token_path: C:/Users/Alchemy/.schwab/schwab_token.json
+  # If you have more than one Schwab account, put the last 4 digits of the one to trade:
+  account_last4: ""
+  # Warn this many days before the 7-day refresh token dies.
+  token_warn_days: 1.0
+
+loop:
+  poll_seconds: 5
