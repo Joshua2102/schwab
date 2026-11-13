@@ -1,0 +1,33 @@
+# YOUR STOCK LIST. Edit any time (here or on the dashboard page); the bot re-reads it every minute.
+#
+# How it trades each stock:
+#   BUY  when price <= average - buy_below  (band units, see below)
+#   SELL when price >= average + sell_above  AND  price >= what you paid + min_profit_pct
+#   It never sells for less than you paid unless you approve it (phone / screen / email).
+#   It can hold for days or weeks.
+#
+# average:      sma = simple moving average (every day counts equally)
+#               ema = exponential moving average (recent days count more, reacts faster)
+# average_days: how many past trading days (20 = about a month, 50 = about a quarter)
+# band:         pct   = buy_below / sell_above are percents (3 = 3%)
+#               stdev = in standard deviations (Bollinger Bands) - adapts to how jumpy each stock is
+#               atr   = in multiples of the stock's average daily range (Keltner style)
+# max_adds:     extra buys if it keeps falling - only when the data shows a likely bounce
+#               (still in a long-term uptrend, oversold, and turning up today)
+
+defaults:
+  dollars: 1000
+  average: sma
+  average_days: 20
+  band: stdev
+  buy_below: 2.0
+  sell_above: 1.0
+  min_profit_pct: 0.5
+  max_adds: 2
+  add_step_pct: 3.0
+  loss_alert_pct: 8.0
+
+stocks:
+  AAPL: {}
+  MSFT: {}
+  # NVDA: {dollars: 500, band: pct, buy_below: 3, sell_above: 2}

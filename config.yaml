@@ -1,45 +1,38 @@
-# Schwab day-trading bot settings.
-# Every number here is a SAFETY LIMIT or a strategy knob. Start small.
+# Swing-trading bot settings. Your stock list + per-stock rules live in watchlist.yaml.
 
 trading:
   # dry_run = real Schwab prices, FAKE orders (nothing is sent to Schwab).
-  # live    = real orders with real money. Also requires the env var
-  #           SCHWAB_LIVE_CONFIRM=I_UNDERSTAND, or the bot refuses to start.
+  # live    = real orders with real money. Also needs SCHWAB_LIVE_CONFIRM=I_UNDERSTAND in .env.
   mode: dry_run
-  dry_run_starting_cash: 25000      # pretend account size for dry runs
-  dry_run_slippage_bps: 2           # 2 bps = 0.02% worse than bid/ask on every fill
+  dry_run_starting_cash: 25000
+  dry_run_slippage_bps: 2          # pretend fills are 0.02% worse than the bid/ask
+  backtest_spread_bps: 2           # pretend bid/ask spread in backtests
 
-strategy:
-  # "Market intraday momentum" (Gao, Han, Li & Zhou, J. Financial Economics 2018):
-  # the first half hour (yesterday's close -> 10:00) predicts the LAST half hour.
-  # Up morning -> buy 30 min before the close, sell just before the bell.
-  name: intraday_momentum
-  symbol: SPY
-  long_only: true                   # true = never short (works in a cash account)
-  min_signal_pct: 0.0               # skip days where |morning move| is smaller than this
-  entry_minutes_before_close: 30
-  exit_minutes_before_close: 2
+risk:                              # account-wide safety limits (protection is on the BUY side)
+  max_open_positions: 10
+  max_dollars_per_stock: 3000      # total in one stock, including extra buys
+  max_total_invested_pct: 90       # all stocks together vs account value
+  min_cash_reserve: 0              # never spend below this much cash
+  max_buys_per_day: 10
+  max_orders_per_minute: 5         # runaway-loop guard (a bug can't fire hundreds of orders)
+  max_quote_age_seconds: 120       # refuse to buy on stale prices
+  pause_buys_daily_drop_pct: 5     # account down 5% today -> no new buys today (never forces sells)
+  pause_buys_drawdown_pct: 20      # 20% below peak -> no new buys until you reset
+  stop_loss_pct: 0                 # not used: the bot never sells at a loss without your OK
+  kill_switch_file: STOP_TRADING   # create this file in the bot folder -> no orders at all
 
-risk:
-  risk_per_trade_pct: 0.5           # lose at most 0.5% of the account if the stop hits
-  stop_loss_pct: 0.75               # stop price distance from entry (% of price)
-  max_position_dollars: 2000        # hard cap per position, regardless of account size
-  max_position_pct_of_equity: 50    # and never more than half the account
-  daily_loss_limit_pct: 2.0         # down 2% on the day -> flatten + stop for the day
-  max_drawdown_pct: 10.0            # down 10% from the peak -> bot locks itself until you reset it
-  max_trades_per_day: 3             # entries per day (the bot's own cap now that PDT is gone)
-  max_orders_per_minute: 5          # runaway-loop protection (Knight Capital lesson)
-  max_quote_age_seconds: 15         # refuse to trade on stale prices
-  kill_switch_file: STOP_TRADING    # create this file in the bot folder = instant flatten + halt
+notify:
+  daily_summary: true
+  approval_expires_minutes: 240    # unanswered loss-sale requests expire -> bot keeps holding
+  dashboard_port: 8765             # http://127.0.0.1:8765
 
 schwab:
   callback_url: https://127.0.0.1:8182
-  # Keep the token OUT of OneDrive and out of git.
-  token_path: C:/Users/Alchemy/.schwab/schwab_token.json
-  # If you have more than one Schwab account, put the last 4 digits of the one to trade:
-  account_last4: ""
-  # Warn this many days before the 7-day refresh token dies.
+  token_path: C:/Users/Alchemy/.schwab/schwab_token.json   # NOT in OneDrive, NOT in git
+  account_last4: ""                # if you have several Schwab accounts
   token_warn_days: 1.0
 
 loop:
-  poll_seconds: 5
+  poll_seconds: 60                 # check prices once a minute (1 quotes request for the whole list)
+  start_minutes_after_open: 5      # skip the wild first minutes
+  check_phone_replies_seconds: 30

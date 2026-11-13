@@ -1,4 +1,4 @@
-"""Offline tests - no Schwab connection needed.  Run:  .venv\\Scripts\\python -m pytest -q"""
+"""Offline tests - no Schwab, no internet.   Run:  .venv\\Scripts\\python -m pytest -q"""
 from __future__ import annotations
 
 import sys
@@ -9,247 +9,239 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import bot as botmod  # noqa: E402
-from daytrader import strategy as strat  # noqa: E402
+from bot import ET, SwingBot  # noqa: E402
+from daytrader import indicators as ind  # noqa: E402
+from daytrader import rules as R  # noqa: E402
+from daytrader.approvals import ApprovalBox  # noqa: E402
 from daytrader.broker import PaperBroker  # noqa: E402
 from daytrader.clock import SimClock  # noqa: E402
-from daytrader.history import DayBars  # noqa: E402
-from daytrader.replay import ReplayData  # noqa: E402
 from daytrader.config import Config  # noqa: E402
+from daytrader.history import synth_day_from_daily  # noqa: E402
+from daytrader.indicators import DailyBar  # noqa: E402
 from daytrader.journal import Journal  # noqa: E402
-from daytrader.models import Quote  # noqa: E402
+from daytrader.ledger import Ledger  # noqa: E402
+from daytrader.notify import NullNotifier  # noqa: E402
+from daytrader.replay import ReplayData  # noqa: E402
 from daytrader.risk import RiskLimits, RiskManager  # noqa: E402
-
-T0 = datetime(2026, 11, 12, 14, 30, tzinfo=timezone.utc)   # 9:30 ET
-CLOSE = T0 + timedelta(hours=6, minutes=30)                # 16:00 ET
+from daytrader.watchlist import StockRule, Watchlist, WatchlistError, parse_watchlist  # noqa: E402
 
 
-def q(price, t=T0, spread=0.02, prev=100.0):
-    return Quote("SPY", price - spread / 2, price + spread / 2, price, prev, t)
+# ------------------------------------------------------------ indicators
+def test_indicators():
+    c = [float(x) for x in range(1, 31)]
+    assert ind.sma(c, 5) == 28
+    assert ind.sma(c, 50) is None
+    assert ind.ema(c, 10) == pytest.approx(25.5, abs=0.01)
+    assert ind.stdev([2, 4, 4, 4, 5, 5, 7, 9], 8) == pytest.approx(2.0)
+    assert ind.rsi(c, 14) == 100.0
+    assert ind.rsi(list(reversed(c)), 14) == pytest.approx(0.0)
 
 
-# ------------------------------------------------------------------ risk
-def make_risk(tmp_path, **kw):
-    r = RiskManager(RiskLimits(**kw), tmp_path / "state", tmp_path)
-    r.start_day(date(2026, 11, 12), 10_000)
-    return r
+# ------------------------------------------------------------- watchlist
+def test_watchlist_defaults_and_overrides():
+    r = parse_watchlist("defaults: {dollars: 500, band: pct, buy_below: 3}\nstocks:\n  aapl: {}\n  NVDA: {dollars: 900}\n")
+    assert r["AAPL"].dollars == 500 and r["AAPL"].buy_below == 3 and r["AAPL"].band == "pct"
+    assert r["NVDA"].dollars == 900
+    with pytest.raises(WatchlistError):
+        parse_watchlist("stocks:\n  AAPL: {buy_belw: 3}\n")
+    with pytest.raises(WatchlistError):
+        parse_watchlist("stocks:\n  AAPL: {average: wma}\n")
 
 
-def test_sizing_uses_tightest_cap(tmp_path):
-    r = make_risk(tmp_path, risk_per_trade_pct=0.5, stop_loss_pct=0.75,
-                  max_position_dollars=2000, max_position_pct_of_equity=50)
-    # by risk: 50 / 0.75 = 66 sh; by $cap: 2000/100 = 20 sh -> 20
-    assert r.size_entry(100, 10_000, 10_000) == 20
-    # buying power is the tightest
-    assert r.size_entry(100, 10_000, 500) == 4
+def test_broken_edit_keeps_last_good_list(tmp_path):
+    f = tmp_path / "w.yaml"
+    f.write_text("stocks:\n  AAPL: {}\n")
+    w = Watchlist(f)
+    assert list(w.refresh()) == ["AAPL"]
+    import os, time
+    f.write_text("stocks: [[[")
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    assert list(w.refresh()) == ["AAPL"] and w.error
 
 
-def test_daily_loss_locks_for_the_day(tmp_path):
-    r = make_risk(tmp_path, daily_loss_limit_pct=2.0)
-    assert r.update_equity(9_850) is None
-    assert "daily loss" in r.update_equity(9_790)
-    # bounce back does NOT unlock
-    assert "daily loss" in r.update_equity(10_000)
-    d = r.approve_entry(now=T0, quote_time=T0, price=100, equity=10_000, buying_power=10_000,
-                        has_position=False, has_open_order=False)
-    assert not d.ok
+# ---------------------------------------------------------------- ledger
+def test_ledger_remembers_every_purchase(tmp_path):
+    L = Ledger(tmp_path / "l.json")
+    L.record_buy("AAPL", 10, 100.0, "t1")
+    L.record_buy("AAPL", 10, 90.0, "t2")
+    h = Ledger(tmp_path / "l.json").get("AAPL")           # survives restart
+    assert h.qty == 20 and h.avg_cost == 95.0 and h.adds == 1 and h.last_buy_price == 90.0
+    L.record_sell("AAPL", 15)                              # FIFO
+    assert [(l.qty, l.price) for l in L.get("AAPL").lots] == [(5, 90.0)]
+    assert L.shrink_to("AAPL", 2) == 3
 
 
-def test_lock_survives_restart(tmp_path):
-    r = make_risk(tmp_path, daily_loss_limit_pct=2.0)
-    r.update_equity(9_700)
-    r2 = RiskManager(RiskLimits(daily_loss_limit_pct=2.0), tmp_path / "state", tmp_path)
-    r2.start_day(date(2026, 11, 12), 9_700)
-    assert r2.update_equity(9_700)          # still locked
-    r3 = RiskManager(RiskLimits(daily_loss_limit_pct=2.0), tmp_path / "state", tmp_path)
-    r3.start_day(date(2026, 11, 13), 9_700)  # new day -> fresh
-    assert r3.update_equity(9_700) is None
+# ----------------------------------------------------------------- rules
+def bars_from(closes, start=date(2025, 1, 1)):
+    out, d = [], start
+    for c in closes:
+        out.append(DailyBar(d.isoformat(), c, c * 1.01, c * 0.99, c))
+        d += timedelta(days=1)
+    return out
 
 
-def test_kill_switch_stale_quote_dupes_and_rate(tmp_path):
-    r = make_risk(tmp_path, max_orders_per_minute=2, max_quote_age_seconds=15)
-    base = dict(now=T0, price=100, equity=10_000, buying_power=10_000)
-    assert not r.approve_entry(quote_time=T0 - timedelta(seconds=30), has_position=False,
-                               has_open_order=False, **base).ok
-    assert not r.approve_entry(quote_time=T0, has_position=True, has_open_order=False, **base).ok
-    assert not r.approve_entry(quote_time=T0, has_position=False, has_open_order=True, **base).ok
-    r.record_order(T0)
-    r.record_order(T0)
-    assert "rate" in r.approve_entry(quote_time=T0, has_position=False, has_open_order=False, **base).reason
+def test_sell_target_never_below_cost():
+    rule = StockRule("X", band="pct", buy_below=3, sell_above=2, min_profit_pct=0.5)
+    lv = R.levels(rule, bars_from([100.0] * 25))
+    from daytrader.ledger import Holding, Lot
+    h = Holding("X", [Lot(10, 110.0, "t")])
+    assert lv.sell_at == pytest.approx(102.0)
+    assert R.sell_target(rule, lv, h) == pytest.approx(110.55)   # cost + 0.5% wins
+
+
+def test_health_failing_vs_rebound():
+    down = bars_from([200 - i * 0.5 for i in range(260)])          # long steady decline
+    hl = R.health(down, down[-1].c * 0.995)
+    assert hl.failing and not hl.rebound
+    up = bars_from([100 + i * 0.4 for i in range(250)] + [200, 196, 192, 188, 184, 180, 176, 172, 168, 164])
+    hl2 = R.health(up, 167.0)                                       # uptrend, sharp dip, bouncing today
+    assert hl2.rebound and not hl2.failing
+
+
+# -------------------------------------------------------------- approvals
+def test_approval_needs_right_code_and_expires(tmp_path):
+    now = [datetime(2026, 1, 5, 15, tzinfo=timezone.utc)]
+    box = ApprovalBox(tmp_path / "a.json", lambda: now[0], ttl_minutes=60)
+    a, new = box.request("X", 10, 90, 100, "test")
+    assert new and box.request("X", 10, 89, 100, "again")[1] is False   # no duplicates
+    assert "wrong code" in box.resolve(a.id, "nope", True, "t")
+    now[0] += timedelta(minutes=61)
+    assert box.expire_old() and box.pending() == []
+    b, _ = box.request("X", 10, 90, 100, "test")
+    assert "APPROVED" in box.resolve(b.id, b.token, True, "phone")
+
+
+# --------------------------------------------- blind multi-day bot replay
+def run_swing(tmp_path, closes_hist, days_path, watch_yaml, policy="never", cash=10_000, **risk):
+    """closes_hist / days_path: list (symbol X) or {symbol: list}. days_path items are (o,h,l,c)."""
+    if not isinstance(closes_hist, dict):
+        closes_hist, days_path = {"X": closes_hist}, {"X": days_path}
+    n_days = len(next(iter(days_path.values())))
+    replay_days, d = [], date(2026, 1, 5)
+    while len(replay_days) < n_days:
+        if d.weekday() < 5:
+            replay_days.append(d)
+        d += timedelta(days=1)
+    all_bars = {}
+    for sym, closes in closes_hist.items():
+        bars = bars_from(closes, date(2024, 1, 1))
+        for day, (o, h, l, c) in zip(replay_days, days_path[sym]):
+            bars.append(DailyBar(day.isoformat(), o, h, l, c))
+        all_bars[sym] = bars
+    (tmp_path / "w.yaml").write_text(watch_yaml)
+    clock = [SimClock(datetime(2026, 1, 5, 9, tzinfo=ET))]
+    holder = []
+    broker = PaperBroker(tmp_path / "p.json", cash, 0, lambda s: holder[0].data.quote(s), lambda: clock[0].now())
+    box = ApprovalBox(tmp_path / "a.json", lambda: clock[0].now(), policy=policy)
+    notes = NullNotifier()
+    cfg = Config({"loop": {"poll_seconds": 300, "start_minutes_after_open": 0}})
+    bot = SwingBot(cfg, None, broker, RiskManager(RiskLimits(**risk), tmp_path / "s", tmp_path),
+                   Ledger(tmp_path / "l.json"), box, notes, Watchlist(tmp_path / "w.yaml"),
+                   Journal(tmp_path / "t.csv", "test"), clock[0])
+    holder.append(bot)
+    events = []
+    for day in replay_days:
+        intraday, past = {}, {}
+        for sym, bars in all_bars.items():
+            i = next(k for k, b in enumerate(bars) if b.day == day.isoformat())
+            intraday[sym] = synth_day_from_daily(bars[i], bars[i - 1].c)
+            past[sym] = bars[:i]
+        db = next(iter(intraday.values()))
+        clock[0] = SimClock(datetime.fromtimestamp(db.open_ts / 1000, ET) - timedelta(minutes=5))
+        bot.data = ReplayData(clock[0], intraday, 0, daily=past)
+        bot.clock = clock[0]
+        events += bot.run_day(*bot.data.regular_session(day)).events
+    return bot, events, notes
+
+
+WL = "defaults: {dollars: 1000, band: pct, buy_below: 3, sell_above: 2, min_profit_pct: 0.5, max_adds: 0}\nstocks:\n  X: {}\n"
+
+
+def test_buys_dip_holds_overnight_sells_at_profit(tmp_path):
+    hist = [100.0] * 260
+    path = [(99, 99.5, 96.0, 97.0),      # day 1: dips to 96 (<97 buy level) -> buy
+            (97, 98.0, 96.5, 97.5),      # day 2: hold overnight
+            (98, 103.0, 97.8, 102.5)]    # day 3: hits 102 (avg 100 + 2%) -> sell
+    bot, ev, _ = run_swing(tmp_path, hist, path, WL)
+    acts = [e["action"] for e in ev if e["action"] in ("BUY", "SELL")]
+    assert acts == ["BUY", "SELL"]
+    sell = next(e for e in ev if e["action"] == "SELL")
+    assert sell["pnl"] > 0 and sell["held_days"] >= 2
+    assert not bot.ledger.holdings
+
+
+def test_never_sells_below_cost_without_ok(tmp_path):
+    hist = [100.0] * 260
+    path = [(99, 99.5, 96.0, 97.0)] + [(95 - i, 95.5 - i, 93 - i, 94 - i) for i in range(6)]  # keeps falling
+    bot, ev, notes = run_swing(tmp_path, hist, path, WL)
+    assert [e["action"] for e in ev if e["action"] in ("BUY", "SELL")] == ["BUY"]
+    assert "X" in bot.ledger.holdings                       # still holding, no forced sale
+    assert any("down" in t for t, _ in notes.sent)          # heads-up was sent
+
+
+def test_asks_permission_only_when_failing_and_cash_needed(tmp_path):
+    # long decline -> X is "failing"; tiny account so a 2nd stock's buy can't be funded
+    hist = [200 - i * 0.35 for i in range(260)]
+    last = hist[-1]
+    wl = ("defaults: {dollars: 1000, band: pct, buy_below: 3, sell_above: 2, max_adds: 0, loss_alert_pct: 50, avoid_failing: false}\n"
+          "stocks:\n  X: {}\n")
+    falling = [(last * 0.97 - i, last * 0.97 - i + 0.2, last * 0.96 - i, last * 0.965 - i) for i in range(4)]
+    bot, ev, notes = run_swing(tmp_path, hist, falling, wl, policy="never", cash=1100)
+    # only one stock and nothing else wants cash -> must NOT ask
+    assert not [e for e in ev if e["action"].startswith("ASKED")]
+    assert "X" in bot.ledger.holdings
+
+
+def test_kill_switch_blocks_everything(tmp_path):
     (tmp_path / "STOP_TRADING").write_text("")
-    assert "kill switch" in r.update_equity(10_000)
+    bot, ev, _ = run_swing(tmp_path, [100.0] * 260, [(99, 99.5, 96.0, 97.0)], WL)
+    assert not [e for e in ev if e["action"] == "BUY"]
 
 
-def test_max_drawdown(tmp_path):
-    r = make_risk(tmp_path, max_drawdown_pct=10, daily_loss_limit_pct=50)
-    r.update_equity(12_000)
-    assert r.update_equity(10_900) is None
-    assert "drawdown" in r.update_equity(10_700)
+def test_replay_daily_bars_are_blind():
+    clock = SimClock(datetime(2026, 1, 6, 10, tzinfo=ET))
+    bar = DailyBar("2026-01-06", 10, 11, 9, 10.5)
+    past = [DailyBar("2026-01-05", 9, 10, 8, 9.5)]
+    rd = ReplayData(clock, {"X": synth_day_from_daily(bar, 9.5)}, 0, daily={"X": past})
+    assert [b.day for b in rd.daily_bars("X", date(2026, 1, 6))] == ["2026-01-05"]
+    assert rd.daily_bars("X", date(2026, 1, 9)) and rd.peek_attempts == 1   # asking for later = clipped
+    # 10:00 -> still the open price; low comes at 10:30 on an up day
+    assert rd.quote("X").last == 10
 
 
-# -------------------------------------------------------------- strategy
-def test_signal():
-    s = strat.compute_signal(100, 100.5, long_only=True, min_signal_pct=0)
-    assert s.direction == 1
-    assert strat.compute_signal(100, 99.5, long_only=True, min_signal_pct=0).direction == 0
-    assert strat.compute_signal(100, 99.5, long_only=False, min_signal_pct=0).direction == -1
-    assert strat.compute_signal(100, 100.1, long_only=True, min_signal_pct=0.2).direction == 0
-    assert strat.compute_signal(0, 100, long_only=True, min_signal_pct=0).direction == 0
+def _failing_then_cash_crunch(tmp_path, policy):
+    """X: long decline (failing), bot already holds it at a loss. Y: healthy, dips below its buy
+    level on day 3, but there's no cash -> bot should ASK to sell X."""
+    x_hist = [200 - i * 0.35 for i in range(260)]
+    lx = x_hist[-1]
+    x_days = [(lx * 0.97, lx * 0.97, lx * 0.955, lx * 0.96)] + \
+             [(lx * 0.95 - i * 0.3, lx * 0.95 - i * 0.3, lx * 0.94 - i * 0.3, lx * 0.945 - i * 0.3) for i in range(3)]
+    y_hist = [100.0] * 260
+    y_days = [(100, 100.5, 99.5, 100), (100, 100.5, 99.5, 100), (99, 99.2, 95.0, 96.0), (96, 97, 95.5, 96.5)]
+    wl = ("defaults: {dollars: 1000, band: pct, buy_below: 3, sell_above: 2, max_adds: 0, loss_alert_pct: 50, avoid_failing: false}\n"
+          "stocks:\n  X: {}\n  Y: {}\n")
+    return run_swing(tmp_path, {"X": x_hist, "Y": y_hist}, {"X": x_days, "Y": y_days}, wl,
+                     policy=policy, cash=1100)
 
 
-def test_price_at_1000_picks_959_bar():
-    ms = lambda dt: int(dt.timestamp() * 1000)  # noqa: E731
-    candles = [{"datetime": ms(T0 + timedelta(minutes=m)), "close": 100 + m / 100} for m in range(0, 40)]
-    assert strat.price_at_1000(candles, T0) == pytest.approx(100.29)
+def test_asks_when_failing_and_cash_needed_and_denial_keeps_holding(tmp_path):
+    bot, ev, notes = _failing_then_cash_crunch(tmp_path, "never")
+    assert [e for e in ev if e["symbol"] == "X" and e["action"].startswith("ASKED")]
+    assert "X" in bot.ledger.holdings                                   # denied -> still held
+    assert not [e for e in ev if e["symbol"] == "X" and e["action"] == "SELL"]
 
 
-def test_schedule_early_close():
-    early = T0 + timedelta(hours=3, minutes=30)   # 1:00 pm close
-    s = strat.build_schedule(T0, early, 30, 2)
-    assert s.entry_start == early - timedelta(minutes=30)
-    assert s.exit_at == early - timedelta(minutes=2)
-    assert s.entry_end <= s.exit_at - timedelta(minutes=5)
+def test_approved_loss_sale_frees_cash_for_the_better_stock(tmp_path):
+    bot, ev, notes = _failing_then_cash_crunch(tmp_path, "always")
+    sells = [e for e in ev if e["symbol"] == "X" and e["action"] == "SELL"]
+    assert sells and sells[0]["pnl"] < 0 and "approved" in sells[0]["reason"]
+    assert [e for e in ev if e["symbol"] == "Y" and e["action"] == "BUY"]
 
 
-# ---------------------------------------------------------- paper broker
-def test_paper_round_trip_costs_money_when_flat(tmp_path):
-    pb = PaperBroker(tmp_path / "p.json", 10_000, 2, lambda s: q(100))
-    pb.submit("SPY", "BUY", 10, q(100))
-    assert pb.position("SPY").qty == 10
-    pb.submit("SPY", "SELL", 10, q(100))
-    assert pb.position("SPY") is None
-    assert pb.cash < 10_000             # spread + slippage cost something
-    assert pb.cash > 9_990
-    # state persists
-    assert PaperBroker(tmp_path / "p.json", 0, 2, lambda s: q(100)).cash == pb.cash
-
-
-# ----------------------------------------------------- full simulated day
-class FakeData:
-    def __init__(self, clock, path):
-        self.clock = clock
-        self.path = path      # function: time -> price
-
-    def quote(self, symbol):
-        return q(self.path(self.clock[0]), self.clock[0])
-
-    def minute_candles(self, symbol, start, end):
-        ms = lambda dt: int(dt.timestamp() * 1000)  # noqa: E731
-        c = [{"datetime": ms(T0 + timedelta(minutes=m)), "close": self.path(T0 + timedelta(minutes=m))}
-             for m in range(0, 31)]
-        return c, 100.0
-
-    def regular_session(self, day):
-        return T0, CLOSE
-
-
-class _ClockList(list):
-    """Adapter so FakeData can read clock[0]."""
-    def __init__(self, sim):
-        super().__init__()
-        self.sim = sim
-
-    def __getitem__(self, i):
-        return self.sim.now()
-
-
-def run_sim_day(tmp_path, monkeypatch, path, **risk_kw):
-    sim = SimClock(CLOSE - timedelta(minutes=31))
-    clock = _ClockList(sim)
-    data = FakeData(clock, path)
-    broker = PaperBroker(tmp_path / "paper.json", 25_000, 2, data.quote, now_fn=sim.now)
-    limits = dict(max_quote_age_seconds=15, max_position_dollars=5000)
-    limits.update(risk_kw)
-    risk = RiskManager(RiskLimits(**limits), tmp_path / "state", tmp_path)
-    cfg = Config({"strategy": {"symbol": "SPY", "long_only": True},
-                  "risk": {"stop_loss_pct": 0.75}, "loop": {"poll_seconds": 5}})
-    journal = Journal(tmp_path / "trades.csv", "dry_run")
-    b = botmod.Bot(cfg, data, broker, risk, journal, clock=sim)
-    b.run_day(strat.build_schedule(T0, CLOSE, 30, 2))
-    return broker, (tmp_path / "trades.csv").read_text().splitlines()
-
-
-def test_sim_up_morning_buys_and_flattens(tmp_path, monkeypatch):
-    # +0.5% morning, then drifts up into the close
-    def path(t):
-        mins = (t - T0).total_seconds() / 60
-        return 100.5 + max(0, mins - 360) * 0.01
-    broker, rows = run_sim_day(tmp_path, monkeypatch, path)
-    assert broker.position("SPY") is None              # flat at the close
-    assert len(rows) == 3                              # header + entry + exit
-    assert ",BUY," in rows[1] and ",SELL," in rows[2] and "end of day" in rows[2]
-    assert broker.cash > 25_000                        # price rose -> profit
-
-
-def test_sim_stop_loss_fires(tmp_path, monkeypatch):
-    def path(t):
-        mins = (t - T0).total_seconds() / 60
-        return 100.5 if mins < 365 else 99.0           # crash 5 min after entry
-    broker, rows = run_sim_day(tmp_path, monkeypatch, path)
-    assert broker.position("SPY") is None
-    assert "stop" in rows[2]
-
-
-def test_sim_down_morning_long_only_does_nothing(tmp_path, monkeypatch):
-    broker, rows = run_sim_day(tmp_path, monkeypatch, lambda t: 99.5)
-    assert len(rows) == 1 and broker.cash == 25_000
-
-
-def test_sim_kill_switch_blocks_entry(tmp_path, monkeypatch):
-    (tmp_path / "STOP_TRADING").write_text("")
-    monkeypatch.setattr(botmod, "ROOT", tmp_path)
-    broker, rows = run_sim_day(tmp_path, monkeypatch, lambda t: 100.5)
-    assert len(rows) == 1
-
-
-# ------------------------------------------------- blind replay: no peeking
-def make_daybars(price_fn):
-    ms = lambda dt: int(dt.timestamp() * 1000)  # noqa: E731
-    bars = []
-    for m in range(390):
-        t = T0 + timedelta(minutes=m)
-        p = price_fn(m)
-        bars.append(dict(t=ms(t), o=p, h=p + 0.5, l=p - 0.5, c=p + 0.1, v=1000))
-    return DayBars("2026-11-12", ms(T0), ms(CLOSE), 100.0, bars)
-
-
-def test_replay_never_reveals_future_bars():
-    db = make_daybars(lambda m: 100 + m)        # price = 100 + minute number
-    clock = SimClock(T0 + timedelta(minutes=45, seconds=30))   # 10:15:30
-    rd = ReplayData(clock, "SPY", {date(2026, 11, 12): db})
-    candles, prev = rd.minute_candles("SPY", T0, CLOSE)       # ask for the WHOLE day
-    assert prev == 100.0
-    assert len(candles) == 45                                   # only bars 9:30..10:14 finished
-    assert max(c["datetime"] for c in candles) < int(clock.now().timestamp() * 1000) - 60_000 + 1
-    assert rd.peek_attempts == 1
-    # quote inside the 10:15 bar walks open->low->high->close, never ahead of time
-    bar = db.bars[45]
-    assert rd.quote("SPY").last == bar["h"]       # 30s into an up bar: open(0-15s) low(15-30s) HIGH(30-45s)
-    clock.sleep(20)                                             # 50s in
-    assert rd.quote("SPY").last == bar["c"]
-
-
-def test_replay_quote_before_open_is_prev_close():
-    db = make_daybars(lambda m: 100 + m)
-    clock = SimClock(T0 - timedelta(minutes=5))
-    rd = ReplayData(clock, "SPY", {date(2026, 11, 12): db})
-    assert rd.quote("SPY").last == 100.0
-    assert rd.minute_candles("SPY", T0, CLOSE)[0] == []
-
-
-def test_full_replay_day_through_real_bot(tmp_path):
-    # Up morning (+0.5% by 10:00), then flat: bot should buy at 15:30, sell at 15:58.
-    db = make_daybars(lambda m: 100.4 if m < 30 else 100.5)
-    clock = SimClock(T0 - timedelta(minutes=5))
-    rd = ReplayData(clock, "SPY", {date(2026, 11, 12): db})
-    broker = PaperBroker(tmp_path / "p.json", 25_000, 2, rd.quote, now_fn=clock.now)
-    risk = RiskManager(RiskLimits(max_position_dollars=5000), tmp_path / "s", tmp_path)
-    cfg = Config({"strategy": {"symbol": "SPY", "long_only": True},
-                  "risk": {"stop_loss_pct": 0.75}, "loop": {"poll_seconds": 5}})
-    b = botmod.Bot(cfg, rd, broker, risk, Journal(tmp_path / "t.csv", "backtest"), clock=clock)
-    res = b.run_day(strat.build_schedule(T0, CLOSE, 30, 2))
-    assert [f.side for f in res.fills] == ["BUY", "SELL"]
-    assert res.fills[0].time.astimezone(botmod.ET).strftime("%H:%M") == "15:30"
-    assert res.fills[1].time.astimezone(botmod.ET).strftime("%H:%M") == "15:58"
-    assert broker.position("SPY") is None
-    assert rd.peek_attempts == 0      # at 15:30 the 9:30-10:01 window is fully in the past
+def test_does_not_buy_a_failing_stock(tmp_path):
+    hist = [200 - i * 0.35 for i in range(260)]
+    last = hist[-1]
+    wl = "defaults: {dollars: 1000, band: pct, buy_below: 3, sell_above: 2}\nstocks:\n  X: {}\n"
+    bot, ev, _ = run_swing(tmp_path, hist, [(last * 0.97, last * 0.97, last * 0.95, last * 0.955)], wl)
+    assert not [e for e in ev if e["action"] == "BUY"]
+    assert [e for e in ev if e["action"] == "skipped (failing)"]

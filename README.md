@@ -1,146 +1,137 @@
-# Schwab day-trading bot
+# Schwab swing-trading bot
 
-A small, safety-first Python bot for a Charles Schwab account. It starts in
-**dry-run mode**: it watches real Schwab prices but only *pretends* to trade.
-It can't place a real order until you flip two separate switches.
+You give it a list of stocks and your rules. It:
+- **buys** a stock when it dips below its average
+- **sells** it above the average, **only at a profit**
+- holds overnight or for weeks if needed
+- remembers the exact price of every share it buys
+- **never sells below what you paid unless you approve it.** It asks on your phone, as a popup on this computer, and by email.
 
-Background research (evidence, risk rules, the 2026 PDT change, taxes, the Schwab API):
-`C:\Users\Alchemy\reports\Day trading and Schwab bot.md`
+It starts in **dry-run mode**: real Schwab prices, pretend orders.
 
-## What it does (one trade a day, at most)
+Background research: `C:\Users\Alchemy\reports\Day trading and Schwab bot.md`
 
-The strategy is **SPY intraday momentum**. It's the one intraday pattern with
-peer-reviewed support (Gao, Han, Li & Zhou, *Journal of Financial Economics*, 2018).
+## Your stock list: `watchlist.yaml`
 
-1. At 10:00 ET it checks how SPY moved from yesterday's close.
-2. If the morning was **up**, it buys SPY 30 minutes before the close.
-3. It sells 2 minutes before the bell, so nothing is ever held overnight.
-4. A down morning means no trade. That's the default `long_only: true`, which also works in a cash account.
-5. The stop-loss is 0.75% below entry.
+Edit it in Notepad or on the bot's page at http://127.0.0.1:8765. The bot re-reads it every minute.
 
-The edge is **small**. Trading costs are the real test, which is why dry run comes first.
-
-## Safety limits (see `config.yaml`)
-
-Every order goes through one risk gate (`daytrader/risk.py`):
-
-| Limit | Default |
-|---|---|
-| Risk per trade (if the stop hits) | 0.5% of account |
-| Max position | $2,000 and at most 50% of account |
-| Daily loss limit | -2% → closes the position, no more trades today (survives restarts) |
-| Max drawdown from peak | -10% → bot locks until you reset `state/` |
-| Max entries per day | 3 |
-| Max orders per minute | 5 (runaway-loop guard) |
-| Stale prices | won't trade on a quote older than 15 s |
-| Duplicate orders | blocked while an order is working |
-| Kill switch | create a file named `STOP_TRADING` in this folder → closes the position and halts |
-| Live orders | always limit orders priced to fill right away; never plain market orders. Anything unfilled after 20 s is cancelled |
-
-## One-time setup
-
-1. **Schwab developer account.** Go to https://developer.schwab.com and register
-   with the **same email** as your Schwab brokerage login.
-2. **Create an app.** Request "Trader API – Individual" with both
-   **Accounts and Trading Production** and **Market Data Production**.
-   - Callback URL: `https://127.0.0.1:8182` (exactly; no trailing slash).
-   - Order limit: 120.
-   - Wait until the status says **Ready For Use**. "Approved – Pending" isn't enough.
-     It can take from a couple of days to a few weeks.
-3. Log in to **thinkorswim** once with your Schwab account. Some API order features need it.
-4. Copy `.env.example` to `.env` and paste in the app's **App Key** and **Secret**.
-5. Install:
-   ```
-   python -m venv .venv
-   .venv\Scripts\python -m pip install -r requirements.txt
-   ```
-6. Log in: `.venv\Scripts\python login.py`
-   - A browser opens. Log in to Schwab and approve.
-   - When it redirects to 127.0.0.1, your browser may warn about the certificate. That's expected; continue.
-
-## Every week: re-login (Schwab rule)
-
-Schwab's login token dies **7 days** after you log in, and code isn't allowed
-to renew it. Run `login.py` every **Sunday**. The bot log warns you a day ahead.
-
-## Running it
-
-```
-.venv\Scripts\python bot.py
+```yaml
+defaults:            # applies to every stock unless overridden
+  dollars: 1000      # spend this much per buy
+  average: sma       # sma = simple average | ema = recent days count more
+  average_days: 20   # 20 trading days = about a month
+  band: stdev        # how "below/above the average" is measured:
+                     #   pct   -> percent (buy_below: 3 = 3% under)
+                     #   stdev -> standard deviations (Bollinger Bands; adapts to each stock)
+                     #   atr   -> multiples of the stock's average daily range
+  buy_below: 2.0
+  sell_above: 1.0
+  min_profit_pct: 0.5   # never sell for less than cost + 0.5%
+  max_adds: 2           # extra buys while falling, only with rebound evidence
+  add_step_pct: 3.0
+  loss_alert_pct: 8.0   # heads-up when down 8%, 16%, 24%... (information only)
+stocks:
+  AAPL: {}
+  NVDA: {dollars: 500, band: pct, buy_below: 3, sell_above: 2}
 ```
 
-- Logs: `logs\bot.log`
-- Every fill: `logs\trades_dry_run.csv` (or `trades_live.csv`)
-- Pretend account: `state\paper_account.json` (delete it to restart at $25,000)
+## The rules it follows
 
-Run the offline tests any time with `.venv\Scripts\python -m pytest -q`.
+1. **Buy** when the price is at or under `average - buy_below`, but not if the stock is **failing**. Failing means a sustained downtrend: below its 200-day average, 50-day average under the 200-day and falling, and stuck at its lows.
+2. **Sell** when the price is at or over `average + sell_above` **and** at or over what you paid + `min_profit_pct`.
+3. **Take a small profit early** if a stock it holds starts failing while it's still above cost.
+4. **Buy more** (up to `max_adds`) only if the price is `add_step_pct` under the last buy **and** the data shows a likely rebound:
+   - still above its 200-day average (long-term uptrend)
+   - oversold (RSI under 35)
+   - up on the day
+   - no recent one-day crash
+5. **Never sells at a loss by itself.** It only *asks* when **both** are true:
+   - the stock is failing with no sign of an upswing
+   - the cash is needed: another stock on your list is a buy and there isn't enough money, or cash is below your reserve
 
-## Blind backtesting (replay any past day as if it were live)
+   No answer or "Keep holding" means it keeps the shares. If you approve but the price has dropped another 2% before it can sell, it doesn't sell and will ask again later if still needed.
+6. It **only ever touches shares it bought**. Anything else in the account is left alone.
+
+## Notifications
+
+- **Phone:** install the free **ntfy** app and subscribe to the topic the bot prints on first start (also in `state\notify.json`).
+  - Loss-sale requests arrive with **Approve sale / Keep holding** buttons.
+  - The topic name is like a password; don't share it.
+- **This computer:** a Windows popup. Clicking it opens the approval page.
+- **Email (optional):** add to `.env` (Gmail needs an "app password"):
+  ```
+  SMTP_HOST=smtp.gmail.com
+  SMTP_PORT=587
+  SMTP_USER=you@gmail.com
+  SMTP_PASSWORD=your-app-password
+  NOTIFY_EMAIL_TO=you@gmail.com
+  ```
+
+You'll also get messages for every buy and sell, loss heads-ups, and a daily summary.
+
+## Blind backtesting
 
 ```
-.venv\Scripts\python backtest.py --days 2025-03-10 2025-08-05
-.venv\Scripts\python backtest.py --from 2025-01-01 --to 2025-06-30
-.venv\Scripts\python backtest.py --random 40 --from 2019-01-01 --to 2026-11-01 --seed 7
+.venv\Scripts\python backtest.py --from 2023-01-03 --to 2026-11-12
+.venv\Scripts\python backtest.py --from 2022-01-03 --weeks 26 --symbols AAPL NVDA KO
+.venv\Scripts\python backtest.py --from 2022-01-03 --to 2022-12-30 --approve-losses always
 ```
 
 **How it stays blind:**
-- The real bot runs on a pretend clock that only moves forward. Each check (every 5 seconds by default) gets **only the price at that moment**.
-- If the bot asks for earlier prices from today (it needs the 10:00 am price at 3:30 pm), it only gets minute bars that have already finished. It can never see later in the day.
-- Each day is replayed on its own. Future days aren't even loaded while a day runs.
-- Within a minute, the price steps through open → low/high → close in 15-second steps, so stop-losses trigger realistically.
-- Fills pay the bid/ask spread plus slippage.
-- The tests prove it (`test_replay_never_reveals_future_bars`). The summary also counts any request for data that didn't exist yet ("look-ahead requests clipped").
+- The real bot runs day by day on a pretend clock.
+- Each day it gets only *finished* past days for its averages, plus that day's price as of the pretend "now".
+- Future days aren't even loaded.
+- Holdings carry over from night to night.
 
-**Where the old prices come from (`--source`):**
+**Data sources:**
+- Yahoo daily data is free and goes back years.
+- `--resolution minute` needs Alpaca keys, or covers just the last ~30 days on Yahoo.
 
-| Source | How far back | Needs |
-|---|---|---|
-| `alpaca` (default) | years (2016+) | `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` in `.env` (a free Alpaca account works) |
-| `schwab` | about 48 days | your Schwab login |
-| `yahoo` | about 30 days | nothing (quick tests) |
+**Your loss-sale answers:** `--approve-losses never|always` stands in for how you'd answer.
 
-Each day is downloaded once and saved in `data_cache\`.
+**Output:** each run gets its own new folder in `backtests\` with:
+- `summary.md`: result vs. buy-and-hold, and what's still held at the end (money waiting to recover)
+- `events.csv`: every action with its reason
+- `equity.csv`: daily account value
+- `bot.log`
 
-**Output:** `backtests\<timestamp>\` holds:
-- `summary.md`: result, win rate, drawdown, and whether the morning signal beats blindly buying the last half hour
-- `days.csv`: one line per day
-- `trades.csv`: every fill
-- `bot.log`: the full log, stamped with the simulated times
+## One-time setup
 
-**Tip:** use `--random` to avoid cherry-picking days.
+1. Sign up at https://developer.schwab.com with the **same email** as your Schwab login.
+2. Create an app with:
+   - **Accounts and Trading Production** + **Market Data Production**
+   - callback `https://127.0.0.1:8182`
+   - order limit 120
 
-## Going live: the ladder (don't skip rungs)
+   Then wait for **Ready For Use**. This approves your access to Schwab's trading connection; Schwab doesn't review the bot itself.
+3. Copy `.env.example` to `.env` and add the App Key + Secret.
+4. Install, then log in (repeat the login **every Sunday**; Schwab's login lasts 7 days):
+   ```
+   .venv\Scripts\python -m pip install -r requirements.txt
+   .venv\Scripts\python login.py
+   ```
+5. Run it: `.venv\Scripts\python bot.py`
 
-1. **Dry run for 4–8 weeks.** Compare the results to just holding SPY.
-   If it isn't clearly better *after* costs, stop here.
-2. **Live with 1 share.** Set `max_position_dollars` to about one SPY share's price.
-   Then:
-   - set `trading.mode: live`
-   - add `SCHWAB_LIVE_CONFIRM=I_UNDERSTAND` to `.env`
-3. Run about 100 trades at that size before raising limits, and raise them slowly.
+## Safety limits (`config.yaml`)
 
-## Rules and taxes (Nov 2026)
+- Max stocks held at once.
+- Max $ per stock (including extra buys).
+- Max % of the account invested.
+- Cash reserve.
+- Max buys per day.
+- **Pauses on buying only** (it never forces a sale):
+  - account down 5% today → no new buys today
+  - down 20% from its peak → no new buys until you reset
+- 5 orders/minute runaway guard.
+- Stale-price check.
+- `STOP_TRADING` file = no orders at all.
 
-- **No more $25k pattern-day-trader rule.** FINRA replaced it (effective June 4, 2026).
-  Schwab stopped counting day trades on June 8, 2026.
-- **Margin accounts:** need $2,000 for intraday buying power.
-- **Cash accounts:** you can only trade with settled cash (T+1). The bot uses
-  Schwab's "cash available for trading" in a cash account.
-- **Taxes:** every trade is short-term, taxed as ordinary income. Watch out for
-  **wash sales** when repeatedly trading SPY at a loss. Talk to a trader-tax CPA
-  about the Section 475(f) election before April 15, 2027.
+## Going live
 
-## Files
+Dry run for a few weeks. Then set `trading.mode: live` and add `SCHWAB_LIVE_CONFIRM=I_UNDERSTAND` to `.env`. Start with small `dollars`.
 
-```
-bot.py              main loop (sleeps when the market is closed, handles early-close days)
-login.py            weekly Schwab login
-config.yaml         every knob and safety limit
-daytrader/
-  strategy.py       intraday momentum signal + schedule
-  risk.py           the risk gate (sizing, loss limits, kill switch, throttles)
-  broker.py         SchwabData (prices), SchwabBroker (real orders), PaperBroker (pretend)
-  auth.py           token handling
-  journal.py        CSV trade log + rotating logs
-tests/test_bot.py   offline tests incl. simulated trading days
-```
+## Taxes (not advice)
+
+- Sells within a year are short-term gains, taxed as ordinary income.
+- Selling at a loss and re-buying the same stock within 30 days is a **wash sale**: that loss is deferred.
+- Positions held when the year ends are not taxed until sold.

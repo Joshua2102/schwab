@@ -32,14 +32,42 @@ class SchwabData:
     def __init__(self, client):
         self.client = client
 
-    def quote(self, symbol: str) -> Quote:
-        r = self.client.get_quote(symbol)
-        r.raise_for_status()
-        q = r.json()[symbol]["quote"]
+    @staticmethod
+    def _parse(symbol: str, q: dict) -> Quote:
         stamp = max(q.get("quoteTime", 0) or 0, q.get("tradeTime", 0) or 0)
         return Quote(symbol=symbol, bid=float(q.get("bidPrice", 0)), ask=float(q.get("askPrice", 0)),
                      last=float(q.get("lastPrice", 0)), prev_close=float(q.get("closePrice", 0)),
                      time=_ms_to_dt(stamp))
+
+    def quote(self, symbol: str) -> Quote:
+        return self.quotes([symbol])[symbol]
+
+    def quotes(self, symbols: list[str]) -> dict[str, Quote]:
+        """ONE request for the whole watchlist (Schwab allows ~120 requests/min)."""
+        r = self.client.get_quotes(symbols)
+        r.raise_for_status()
+        body = r.json()
+        missing = [s for s in symbols if s not in body or "quote" not in body[s]]
+        if missing:
+            raise RuntimeError(f"Schwab returned no quote for {missing} (bad symbol?)")
+        return {s: self._parse(s, body[s]["quote"]) for s in symbols}
+
+    def daily_bars(self, symbol: str, before: date, n: int = 260) -> list:
+        """Finished daily bars BEFORE `before` (never today's unfinished day)."""
+        from datetime import timedelta as _td
+        from .indicators import DailyBar
+        start = datetime.combine(before - _td(days=int(n * 1.6) + 10), datetime.min.time(), timezone.utc)
+        end = datetime.combine(before, datetime.min.time(), timezone.utc)
+        r = self.client.get_price_history_every_day(symbol, start_datetime=start, end_datetime=end)
+        r.raise_for_status()
+        from zoneinfo import ZoneInfo
+        et = ZoneInfo("America/New_York")
+        out = []
+        for c in r.json().get("candles", []):
+            d = datetime.fromtimestamp(c["datetime"] / 1000, tz=et).date()
+            if d < before:
+                out.append(DailyBar(d.isoformat(), float(c["open"]), float(c["high"]), float(c["low"]), float(c["close"])))
+        return out[-n:]
 
     def minute_candles(self, symbol: str, start: datetime, end: datetime) -> tuple[list[dict], float]:
         r = self.client.get_price_history_every_minute(
@@ -98,18 +126,29 @@ class SchwabBroker:
         bal = acct.get("currentBalances", {})
         equity = float(bal.get("liquidationValue") or bal.get("equity") or 0)
         if acct.get("type") == "CASH":
-            bp = float(bal.get("cashAvailableForTrading") or 0)   # settled cash only
+            cash = float(bal.get("cashAvailableForTrading") or 0)   # settled cash only
         else:
-            bp = float(bal.get("buyingPower") or bal.get("availableFunds") or 0)
-        return Account(equity=equity, buying_power=bp)
+            # Never borrow: in a margin account use real cash, not margin buying power.
+            cash_bal = bal.get("cashBalance")
+            if cash_bal is None:
+                cash_bal = equity - float(bal.get("longMarketValue") or 0)
+            cash = min(float(bal.get("buyingPower") or 0), float(cash_bal))
+        return Account(equity=equity, buying_power=max(cash, 0.0))
+
+    def positions(self) -> dict[str, Position]:
+        out = {}
+        for p in self._raw_account().get("positions", []) or []:
+            sym = p.get("instrument", {}).get("symbol")
+            qty = int(round(float(p.get("longQuantity", 0)) - float(p.get("shortQuantity", 0))))
+            if sym and qty:
+                out[sym] = Position(sym, qty, float(p.get("averagePrice", 0)))
+        return out
 
     def position(self, symbol: str) -> Position | None:
-        for p in self._raw_account().get("positions", []) or []:
-            if p.get("instrument", {}).get("symbol") == symbol:
-                qty = int(round(float(p.get("longQuantity", 0)) - float(p.get("shortQuantity", 0))))
-                if qty:
-                    return Position(symbol, qty, float(p.get("averagePrice", 0)))
-        return None
+        return self.positions().get(symbol)
+
+    def all_positions(self) -> dict[str, Position]:
+        return self.positions()
 
     def has_open_order(self, symbol: str) -> bool:
         return symbol in self._open_orders
@@ -199,11 +238,17 @@ class PaperBroker:
     def account(self) -> Account:
         value = self.cash
         for sym, pos in self.positions.items():
-            value += pos.qty * self.quote_fn(sym).mid
+            try:
+                value += pos.qty * self.quote_fn(sym).mid
+            except Exception:                      # no price right now (e.g. no data that day)
+                value += pos.qty * pos.avg_price
         return Account(equity=value, buying_power=max(self.cash, 0))
 
     def position(self, symbol: str) -> Position | None:
         return self.positions.get(symbol)
+
+    def all_positions(self) -> dict[str, Position]:
+        return dict(self.positions)
 
     def has_open_order(self, symbol: str) -> bool:
         return False   # paper fills are instant

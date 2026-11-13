@@ -178,3 +178,83 @@ class HistoryStore:
 
 
 __all__ = ["DayBars", "HistoryStore", "make_source", "asdict"]
+
+
+# ======================================================================
+# DAILY bars (for the averages, and for long multi-year swing backtests)
+# ======================================================================
+from .indicators import DailyBar  # noqa: E402
+
+
+def _daily_yahoo(symbol: str, start: date, end: date) -> list[DailyBar]:
+    try:
+        import yfinance as yf
+    except ImportError:
+        raise SystemExit("Yahoo source needs:  .venv\Scripts\python -m pip install yfinance")
+    df = yf.Ticker(symbol).history(start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(),
+                                   interval="1d", auto_adjust=False)
+    return [DailyBar(ts.date().isoformat(), float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"]))
+            for ts, r in df.iterrows()]
+
+
+def _daily_alpaca(symbol: str, start: date, end: date) -> list[DailyBar]:
+    import httpx
+    src = AlpacaSource()
+    params = {"timeframe": "1Day", "start": start.isoformat(), "end": end.isoformat(), "limit": 10000,
+              "adjustment": "split", "feed": src.feed}
+    out, token = [], None
+    while True:
+        if token:
+            params["page_token"] = token
+        r = httpx.get(AlpacaSource.URL.format(sym=symbol), params=params, headers=src.headers, timeout=30)
+        r.raise_for_status()
+        body = r.json()
+        for b in body.get("bars") or []:
+            d = datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET).date()
+            out.append(DailyBar(d.isoformat(), b["o"], b["h"], b["l"], b["c"]))
+        token = body.get("next_page_token")
+        if not token:
+            return out
+
+
+class DailyStore:
+    """All daily bars per symbol, cached in data_cache/daily/<SYMBOL>.json."""
+
+    def __init__(self, source_name: str, cache_dir: Path, cfg=None):
+        self.source_name = source_name
+        self.cfg = cfg
+        self.dir = Path(cache_dir) / "daily"
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def _fetch(self, symbol, start, end) -> list[DailyBar]:
+        if self.source_name == "alpaca":
+            return _daily_alpaca(symbol, start, end)
+        if self.source_name == "schwab":
+            from .broker import SchwabData
+            return SchwabData(SchwabSource(self.cfg).client).daily_bars(symbol, end + timedelta(days=1), 5000)
+        return _daily_yahoo(symbol, start, end)
+
+    def get(self, symbol: str, start: date, end: date) -> list[DailyBar]:
+        f = self.dir / f"{symbol}.json"
+        if f.exists():
+            saved = json.loads(f.read_text(encoding="utf-8"))
+            if saved["from"] <= start.isoformat() and saved["to"] >= end.isoformat():
+                return [DailyBar(**b) for b in saved["bars"]]
+        bars = self._fetch(symbol, start, end)
+        bars = [b for b in bars if start.isoformat() <= b.day <= end.isoformat()]
+        f.write_text(json.dumps({"from": start.isoformat(), "to": end.isoformat(),
+                                 "bars": [asdict(b) for b in bars]}), encoding="utf-8")
+        return bars
+
+
+def synth_day_from_daily(bar: DailyBar, prev_close: float) -> DayBars:
+    """Daily-resolution replay: the day is revealed in 4 steps -
+    9:30 open, 10:30 first extreme, 12:30 second extreme, 15:00 close
+    (low first on up days, high first on down days). Coarser than minute data."""
+    d = date.fromisoformat(bar.day)
+    first, second = (bar.l, bar.h) if bar.c >= bar.o else (bar.h, bar.l)
+    pts = [((9, 30), bar.o), ((10, 30), first), ((12, 30), second), ((15, 0), bar.c)]
+    bars = [dict(t=int(_et(d, hh, mm).timestamp() * 1000), o=p, h=p, l=p, c=p, v=0) for (hh, mm), p in pts]
+    # hold each step's price until the next step
+    return DayBars(day=bar.day, open_ts=int(_et(d, 9, 30).timestamp() * 1000),
+                   close_ts=int(_et(d, 16, 0).timestamp() * 1000), prev_close=prev_close, bars=bars)
