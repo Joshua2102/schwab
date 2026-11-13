@@ -6,3 +6,6 @@ __pycache__/
 state/
 logs/
 STOP_TRADING
+
+data_cache/
+backtests/

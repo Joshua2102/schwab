@@ -173,10 +173,12 @@ class PaperBroker:
     Fills at the WORSE side of the spread plus slippage so results aren't flattering."""
 
     def __init__(self, state_file: Path, starting_cash: float, slippage_bps: float,
-                 quote_fn: Callable[[str], Quote]):
+                 quote_fn: Callable[[str], Quote],
+                 now_fn: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.state_file = Path(state_file)
         self.slippage = slippage_bps / 10_000
         self.quote_fn = quote_fn
+        self.now_fn = now_fn
         self._counter = 0
         if self.state_file.exists():
             s = json.loads(self.state_file.read_text(encoding="utf-8"))
@@ -229,6 +231,7 @@ class PaperBroker:
             self.positions[symbol] = Position(symbol, new_qty, pos.avg_price)
         self._save()
         self._counter += 1
-        oid = f"PAPER-{datetime.now():%Y%m%d%H%M%S}-{self._counter}"
+        now = self.now_fn()
+        oid = f"PAPER-{now:%Y%m%d%H%M%S}-{self._counter}"
         log.info("PAPER fill %s: %s %s x%d @ %.4f", oid, side, symbol, qty, price)
-        return Fill(symbol, side, qty, price, oid, datetime.now(timezone.utc))
+        return Fill(symbol, side, qty, price, oid, now)

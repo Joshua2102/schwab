@@ -75,6 +75,40 @@ to renew it. Run `login.py` every **Sunday**. The bot log warns you a day ahead.
 
 Run the offline tests any time with `.venv\Scripts\python -m pytest -q`.
 
+## Blind backtesting (replay any past day as if it were live)
+
+```
+.venv\Scripts\python backtest.py --days 2025-03-10 2025-08-05
+.venv\Scripts\python backtest.py --from 2025-01-01 --to 2025-06-30
+.venv\Scripts\python backtest.py --random 40 --from 2019-01-01 --to 2026-11-01 --seed 7
+```
+
+**How it stays blind:**
+- The real bot runs on a pretend clock that only moves forward. Each check (every 5 seconds by default) gets **only the price at that moment**.
+- If the bot asks for earlier prices from today (it needs the 10:00 am price at 3:30 pm), it only gets minute bars that have already finished. It can never see later in the day.
+- Each day is replayed on its own. Future days aren't even loaded while a day runs.
+- Within a minute, the price steps through open → low/high → close in 15-second steps, so stop-losses trigger realistically.
+- Fills pay the bid/ask spread plus slippage.
+- The tests prove it (`test_replay_never_reveals_future_bars`). The summary also counts any request for data that didn't exist yet ("look-ahead requests clipped").
+
+**Where the old prices come from (`--source`):**
+
+| Source | How far back | Needs |
+|---|---|---|
+| `alpaca` (default) | years (2016+) | `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` in `.env` (a free Alpaca account works) |
+| `schwab` | about 48 days | your Schwab login |
+| `yahoo` | about 30 days | nothing (quick tests) |
+
+Each day is downloaded once and saved in `data_cache\`.
+
+**Output:** `backtests\<timestamp>\` holds:
+- `summary.md`: result, win rate, drawdown, and whether the morning signal beats blindly buying the last half hour
+- `days.csv`: one line per day
+- `trades.csv`: every fill
+- `bot.log`: the full log, stamped with the simulated times
+
+**Tip:** use `--random` to avoid cherry-picking days.
+
 ## Going live: the ladder (don't skip rungs)
 
 1. **Dry run for 4–8 weeks.** Compare the results to just holding SPY.

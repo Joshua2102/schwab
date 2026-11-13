@@ -12,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bot as botmod  # noqa: E402
 from daytrader import strategy as strat  # noqa: E402
 from daytrader.broker import PaperBroker  # noqa: E402
+from daytrader.clock import SimClock  # noqa: E402
+from daytrader.history import DayBars  # noqa: E402
+from daytrader.replay import ReplayData  # noqa: E402
 from daytrader.config import Config  # noqa: E402
 from daytrader.journal import Journal  # noqa: E402
 from daytrader.models import Quote  # noqa: E402
@@ -140,25 +143,28 @@ class FakeData:
         return T0, CLOSE
 
 
+class _ClockList(list):
+    """Adapter so FakeData can read clock[0]."""
+    def __init__(self, sim):
+        super().__init__()
+        self.sim = sim
+
+    def __getitem__(self, i):
+        return self.sim.now()
+
+
 def run_sim_day(tmp_path, monkeypatch, path, **risk_kw):
-    clock = [CLOSE - timedelta(minutes=31)]
-    monkeypatch.setattr(botmod, "utcnow", lambda: clock[0])
-    import daytrader.risk as riskmod
-    monkeypatch.setattr(riskmod, "utcnow", lambda: clock[0])
-
-    def fake_sleep(s):
-        clock[0] += timedelta(seconds=s)
-    monkeypatch.setattr(botmod.time, "sleep", fake_sleep)
-
+    sim = SimClock(CLOSE - timedelta(minutes=31))
+    clock = _ClockList(sim)
     data = FakeData(clock, path)
-    broker = PaperBroker(tmp_path / "paper.json", 25_000, 2, data.quote)
+    broker = PaperBroker(tmp_path / "paper.json", 25_000, 2, data.quote, now_fn=sim.now)
     limits = dict(max_quote_age_seconds=15, max_position_dollars=5000)
     limits.update(risk_kw)
     risk = RiskManager(RiskLimits(**limits), tmp_path / "state", tmp_path)
     cfg = Config({"strategy": {"symbol": "SPY", "long_only": True},
                   "risk": {"stop_loss_pct": 0.75}, "loop": {"poll_seconds": 5}})
     journal = Journal(tmp_path / "trades.csv", "dry_run")
-    b = botmod.Bot(cfg, data, broker, risk, journal)
+    b = botmod.Bot(cfg, data, broker, risk, journal, clock=sim)
     b.run_day(strat.build_schedule(T0, CLOSE, 30, 2))
     return broker, (tmp_path / "trades.csv").read_text().splitlines()
 
@@ -194,3 +200,56 @@ def test_sim_kill_switch_blocks_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(botmod, "ROOT", tmp_path)
     broker, rows = run_sim_day(tmp_path, monkeypatch, lambda t: 100.5)
     assert len(rows) == 1
+
+
+# ------------------------------------------------- blind replay: no peeking
+def make_daybars(price_fn):
+    ms = lambda dt: int(dt.timestamp() * 1000)  # noqa: E731
+    bars = []
+    for m in range(390):
+        t = T0 + timedelta(minutes=m)
+        p = price_fn(m)
+        bars.append(dict(t=ms(t), o=p, h=p + 0.5, l=p - 0.5, c=p + 0.1, v=1000))
+    return DayBars("2026-11-12", ms(T0), ms(CLOSE), 100.0, bars)
+
+
+def test_replay_never_reveals_future_bars():
+    db = make_daybars(lambda m: 100 + m)        # price = 100 + minute number
+    clock = SimClock(T0 + timedelta(minutes=45, seconds=30))   # 10:15:30
+    rd = ReplayData(clock, "SPY", {date(2026, 11, 12): db})
+    candles, prev = rd.minute_candles("SPY", T0, CLOSE)       # ask for the WHOLE day
+    assert prev == 100.0
+    assert len(candles) == 45                                   # only bars 9:30..10:14 finished
+    assert max(c["datetime"] for c in candles) < int(clock.now().timestamp() * 1000) - 60_000 + 1
+    assert rd.peek_attempts == 1
+    # quote inside the 10:15 bar walks open->low->high->close, never ahead of time
+    bar = db.bars[45]
+    assert rd.quote("SPY").last == bar["h"]       # 30s into an up bar: open(0-15s) low(15-30s) HIGH(30-45s)
+    clock.sleep(20)                                             # 50s in
+    assert rd.quote("SPY").last == bar["c"]
+
+
+def test_replay_quote_before_open_is_prev_close():
+    db = make_daybars(lambda m: 100 + m)
+    clock = SimClock(T0 - timedelta(minutes=5))
+    rd = ReplayData(clock, "SPY", {date(2026, 11, 12): db})
+    assert rd.quote("SPY").last == 100.0
+    assert rd.minute_candles("SPY", T0, CLOSE)[0] == []
+
+
+def test_full_replay_day_through_real_bot(tmp_path):
+    # Up morning (+0.5% by 10:00), then flat: bot should buy at 15:30, sell at 15:58.
+    db = make_daybars(lambda m: 100.4 if m < 30 else 100.5)
+    clock = SimClock(T0 - timedelta(minutes=5))
+    rd = ReplayData(clock, "SPY", {date(2026, 11, 12): db})
+    broker = PaperBroker(tmp_path / "p.json", 25_000, 2, rd.quote, now_fn=clock.now)
+    risk = RiskManager(RiskLimits(max_position_dollars=5000), tmp_path / "s", tmp_path)
+    cfg = Config({"strategy": {"symbol": "SPY", "long_only": True},
+                  "risk": {"stop_loss_pct": 0.75}, "loop": {"poll_seconds": 5}})
+    b = botmod.Bot(cfg, rd, broker, risk, Journal(tmp_path / "t.csv", "backtest"), clock=clock)
+    res = b.run_day(strat.build_schedule(T0, CLOSE, 30, 2))
+    assert [f.side for f in res.fills] == ["BUY", "SELL"]
+    assert res.fills[0].time.astimezone(botmod.ET).strftime("%H:%M") == "15:30"
+    assert res.fills[1].time.astimezone(botmod.ET).strftime("%H:%M") == "15:58"
+    assert broker.position("SPY") is None
+    assert rd.peek_attempts == 0      # at 15:30 the 9:30-10:01 window is fully in the past
