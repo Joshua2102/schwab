@@ -23,6 +23,7 @@ class Levels:
     average: float
     buy_at: float
     sell_at: float          # before the "above cost" rule
+    daily_move: float = 0.0  # average high-to-low range ($) of recent finished days
 
 
 @dataclass
@@ -40,12 +41,15 @@ def levels(rule: StockRule, bars: list[DailyBar]) -> Levels | None:
     unit = ind.band_unit(rule.band, bars, rule.average_days, avg)
     if not unit:
         return None
-    return Levels(avg, avg - rule.buy_below * unit, avg + rule.sell_above * unit)
+    move = ind.avg_daily_move(bars, rule.move_days) or 0.0
+    return Levels(avg, avg - rule.buy_below * unit, avg + rule.sell_above * unit, move)
 
 
 def sell_target(rule: StockRule, lv: Levels, h: Holding) -> float:
-    """The lowest price the bot will sell at on its own: above the band AND above cost."""
-    return max(lv.sell_at, h.avg_cost * (1 + rule.min_profit_pct / 100))
+    """The lowest price the bot will sell at on its own: above the band AND above cost
+    (cost + min_profit_pct, and cost + min_profit_move average daily moves when that's set)."""
+    return max(lv.sell_at, h.avg_cost * (1 + rule.min_profit_pct / 100),
+               h.avg_cost + rule.min_profit_move * lv.daily_move)
 
 
 def health(bars: list[DailyBar], price: float) -> Health:

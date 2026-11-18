@@ -89,6 +89,20 @@ def test_sell_target_never_below_cost():
     assert R.sell_target(rule, lv, h) == pytest.approx(110.55)   # cost + 0.5% wins
 
 
+def test_sell_target_daily_move():
+    from daytrader.ledger import Holding, Lot
+    lv = R.levels(StockRule("X", band="pct", buy_below=3, sell_above=2), bars_from([100.0] * 25))
+    assert lv.daily_move == pytest.approx(2.0)                  # each test bar ranges 99 -> 101
+    h = Holding("X", [Lot(10, 110.0, "t")])
+    t = lambda m: R.sell_target(StockRule("X", band="pct", buy_below=3, sell_above=2, min_profit_move=m), lv, h)
+    assert t(0) == pytest.approx(110.55)                        # off: unchanged behaviour
+    assert t(1.0) == pytest.approx(112.0)                       # cost + one full daily move
+    assert t(0.5) == pytest.approx(111.0)
+    assert t(0.25) == pytest.approx(110.55)                     # +0.50 is less than cost + 0.5%, so that wins
+    with pytest.raises(WatchlistError):
+        parse_watchlist("stocks:\n  X: {min_profit_move: -1}\n")
+
+
 def test_health_failing_vs_rebound():
     down = bars_from([200 - i * 0.5 for i in range(260)])          # long steady decline
     hl = R.health(down, down[-1].c * 0.995)

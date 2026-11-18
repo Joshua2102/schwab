@@ -27,6 +27,9 @@ defaults:            # applies to every stock unless overridden
   buy_below: 2.0
   sell_above: 1.0
   min_profit_pct: 0.5   # never sell for less than cost + 0.5%
+  min_profit_move: 0    # also never sell for less than cost + this many "daily moves" (0 = off)
+                        #   daily move = average high-to-low range of the last move_days days
+  move_days: 5
   max_adds: 2           # extra buys while falling, only with rebound evidence
   add_step_pct: 3.0
   loss_alert_pct: 8.0   # heads-up when down 8%, 16%, 24%... (information only)

@@ -18,6 +18,8 @@ class StockRule:
     buy_below: float = 2.0           # buy when price <= average - buy_below units
     sell_above: float = 1.0          # sell when price >= average + sell_above units (AND above cost)
     min_profit_pct: float = 0.5      # never sell for less than cost + this %
+    min_profit_move: float = 0.0     # also never sell for less than cost + this many average daily moves (0 = off)
+    move_days: int = 5               # days averaged for the "daily move" (high-to-low range)
     max_adds: int = 2                # extra buys while it keeps falling (only with rebound evidence)
     add_step_pct: float = 3.0        # each extra buy needs the price this % under the previous buy
     loss_alert_pct: float = 8.0      # ask you whether to sell when down this % (again at 2x, 3x...)
@@ -60,6 +62,8 @@ def parse_watchlist(text: str) -> dict[str, StockRule]:
             raise WatchlistError(f"{sym}: band must be pct, stdev or atr")
         if rule.dollars <= 0 or rule.average_days < 2 or rule.buy_below <= 0:
             raise WatchlistError(f"{sym}: dollars, average_days and buy_below must be positive")
+        if rule.min_profit_move < 0 or rule.move_days < 1:
+            raise WatchlistError(f"{sym}: min_profit_move can't be negative and move_days must be at least 1")
         out[sym] = rule
     return out
 

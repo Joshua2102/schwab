@@ -57,6 +57,13 @@ def atr(bars: list[DailyBar], n: int = 14) -> float | None:
     return sum(trs) / n
 
 
+def avg_daily_move(bars: list[DailyBar], n: int = 5) -> float | None:
+    """Average high-to-low range ($) over the last n finished days: how much the stock typically moves in a day."""
+    if len(bars) < n or n <= 0:
+        return None
+    return sum(b.h - b.l for b in bars[-n:]) / n
+
+
 def rsi(closes: list[float], n: int = 14) -> float | None:
     """Wilder's RSI (0-100). Under ~30 = oversold."""
     if len(closes) < n + 1:
