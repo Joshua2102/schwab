@@ -24,6 +24,7 @@ class Holding:
     adds: int = 0                 # extra buys made while it was falling
     alert_level: int = 0          # how many loss heads-ups were already sent
     opened: str = ""
+    paused: str = ""              # safety net tripped: why/when. No more buys until all of it is sold.
 
     @property
     def qty(self) -> int:
@@ -50,7 +51,7 @@ class Ledger:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             for sym, h in raw.items():
                 self.holdings[sym] = Holding(sym, [Lot(**l) for l in h["lots"]], h.get("adds", 0),
-                                             h.get("alert_level", 0), h.get("opened", ""))
+                                             h.get("alert_level", 0), h.get("opened", ""), h.get("paused", ""))
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -33,6 +33,8 @@ defaults:            # applies to every stock unless overridden
   max_adds: 2           # extra buys while falling, only with rebound evidence
   add_step_pct: 3.0
   loss_alert_pct: 8.0   # heads-up when down 8%, 16%, 24%... (information only)
+  drop_stop_pct: 0      # SAFETY NET: if a stock it holds falls this % below its highest close
+  drop_stop_days: 5     #   of the last drop_stop_days days, no more buys until it's all sold (0 = off)
 stocks:
   AAPL: {}
   NVDA: {dollars: 500, band: pct, buy_below: 3, sell_above: 2}
@@ -48,6 +50,7 @@ stocks:
    - oversold (RSI under 35)
    - up on the day
    - no recent one-day crash
+   - and the **safety net** hasn't tripped: if `drop_stop_pct` is set and a stock it holds falls that much within `drop_stop_days`, the bot stops buying that stock (and tells you) until it has sold every share it holds. Nothing is sold by the safety net itself; the sell rules are unchanged.
 5. **Never sells at a loss by itself.** It only *asks* when **both** are true:
    - the stock is failing with no sign of an upswing
    - the cash is needed: another stock on your list is a buy and there isn't enough money, or cash is below your reserve

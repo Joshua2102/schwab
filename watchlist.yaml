@@ -33,6 +33,8 @@ defaults:
   max_adds: 2
   add_step_pct: 3.0
   loss_alert_pct: 8.0
+  drop_stop_pct: 0      # SAFETY NET, off. e.g. 15 = if a stock it holds falls 15% from its highest close
+  drop_stop_days: 10    #   of the last 10 days, stop buying it until everything held is sold
 
 stocks:
   AAPL: {}

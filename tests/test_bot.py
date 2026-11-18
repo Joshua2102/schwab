@@ -103,6 +103,36 @@ def test_sell_target_daily_move():
         parse_watchlist("stocks:\n  X: {min_profit_move: -1}\n")
 
 
+def test_safety_net_pauses_buying_until_sold(tmp_path):
+    from daytrader.ledger import Holding, Lot
+    bars = bars_from([100.0] * 20 + [110, 108, 105, 103, 101])      # peak close 110 in the last 5 days
+    assert ind.drop_from_peak(bars, 99.0, 5) == pytest.approx(10.0)
+    assert ind.drop_from_peak(bars, 120.0, 5) == 0.0
+    rule = StockRule("X", drop_stop_pct=10, drop_stop_days=5)
+    h = Holding("X", [Lot(10, 105.0, "t")])
+    assert R.safety_net_trips(StockRule("X"), bars, h, 90.0) is None       # off by default
+    assert R.safety_net_trips(rule, bars, h, 100.0) is None                # only -9.1%
+    assert R.safety_net_trips(rule, bars, h, 99.0) == pytest.approx(10.0)  # -10% -> trips
+    # once tripped: no extra buys, even with every other reason to add
+    lv = R.Levels(average=120, buy_at=115, sell_at=130)
+    hl = R.Health(failing=False, rebound=True)
+    assert R.want_add(rule, lv, h, 90.0, hl)
+    h.paused = "tripped"
+    assert not R.want_add(rule, lv, h, 90.0, hl)
+    assert R.safety_net_trips(rule, bars, h, 80.0) is None                 # doesn't re-trip / re-notify
+    # remembered across restarts, and cleared once everything is sold
+    led = Ledger(tmp_path / "l.json")
+    led.record_buy("X", 10, 105.0, "t")
+    led.get("X").paused = "tripped"
+    led.save()
+    assert Ledger(tmp_path / "l.json").get("X").paused == "tripped"
+    led.record_sell("X", 10)
+    led.record_buy("X", 5, 95.0, "t2")
+    assert led.get("X").paused == ""                                       # fresh start after selling out
+    with pytest.raises(WatchlistError):
+        parse_watchlist("stocks:\n  X: {drop_stop_pct: -5}\n")
+
+
 def test_health_failing_vs_rebound():
     down = bars_from([200 - i * 0.5 for i in range(260)])          # long steady decline
     hl = R.health(down, down[-1].c * 0.995)

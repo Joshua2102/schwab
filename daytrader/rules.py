@@ -96,9 +96,18 @@ def want_buy(rule: StockRule, lv: Levels | None, price: float) -> bool:
 
 
 def want_add(rule: StockRule, lv: Levels | None, h: Holding, price: float, hl: Health) -> bool:
-    return (rule.enabled and lv is not None and h.adds < rule.max_adds
+    return (rule.enabled and lv is not None and not h.paused and h.adds < rule.max_adds
             and price <= h.last_buy_price * (1 - rule.add_step_pct / 100)
             and price <= lv.buy_at and hl.rebound)
+
+
+def safety_net_trips(rule: StockRule, bars: list[DailyBar], h: Holding, price: float) -> float | None:
+    """SAFETY NET: returns the drop % if the stock fell drop_stop_pct+ from its highest close of the
+    last drop_stop_days while the bot holds it (and the net hasn't tripped already), else None."""
+    if rule.drop_stop_pct <= 0 or h.paused:
+        return None
+    drop = ind.drop_from_peak(bars, price, rule.drop_stop_days)
+    return drop if drop is not None and drop >= rule.drop_stop_pct - 1e-9 else None   # 1e-9: float rounding
 
 
 def loss_pct(h: Holding, price: float) -> float:

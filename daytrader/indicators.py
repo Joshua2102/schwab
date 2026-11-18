@@ -64,6 +64,14 @@ def avg_daily_move(bars: list[DailyBar], n: int = 5) -> float | None:
     return sum(b.h - b.l for b in bars[-n:]) / n
 
 
+def drop_from_peak(bars: list[DailyBar], price: float, n: int = 5) -> float | None:
+    """How far (%) the price is below the highest close of the last n finished days. 0 if not below."""
+    if len(bars) < n or n <= 0:
+        return None
+    peak = max(b.c for b in bars[-n:])
+    return max(0.0, (1 - price / peak) * 100) if peak else None
+
+
 def rsi(closes: list[float], n: int = 14) -> float | None:
     """Wilder's RSI (0-100). Under ~30 = oversold."""
     if len(closes) < n + 1:

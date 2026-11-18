@@ -23,7 +23,9 @@ class StockRule:
     max_adds: int = 2                # extra buys while it keeps falling (only with rebound evidence)
     add_step_pct: float = 3.0        # each extra buy needs the price this % under the previous buy
     loss_alert_pct: float = 8.0      # ask you whether to sell when down this % (again at 2x, 3x...)
-    avoid_failing: bool = True       # don't buy a stock that's in a sustained downtrend ("falling knife")
+    drop_stop_pct: float = 0.0       # SAFETY NET: if it falls this % within drop_stop_days while held,
+    drop_stop_days: int = 5          #   no more buys of it until everything held is sold (0 = off)
+    avoid_failing: bool = True      # don't buy a stock that's in a sustained downtrend ("falling knife")
     enabled: bool = True             # false = no NEW buys (still manages what it holds)
 
 
@@ -64,6 +66,8 @@ def parse_watchlist(text: str) -> dict[str, StockRule]:
             raise WatchlistError(f"{sym}: dollars, average_days and buy_below must be positive")
         if rule.min_profit_move < 0 or rule.move_days < 1:
             raise WatchlistError(f"{sym}: min_profit_move can't be negative and move_days must be at least 1")
+        if rule.drop_stop_pct < 0 or rule.drop_stop_days < 1:
+            raise WatchlistError(f"{sym}: drop_stop_pct can't be negative and drop_stop_days must be at least 1")
         out[sym] = rule
     return out
 

@@ -228,6 +228,16 @@ class SwingBot:
             if hl.failing and q.bid >= h.avg_cost * (1 + rule.min_profit_pct / 100):
                 self.sell_all(sym, q, "stock is failing - took the profit while it's still above cost", positions)
                 continue
+            drop = R.safety_net_trips(rule, bars, h, q.last)
+            if drop is not None:
+                h.paused = (f"{today}: fell {drop:.1f}% in {rule.drop_stop_days} days "
+                            f"(limit {rule.drop_stop_pct:g}%)")
+                self.ledger.save()
+                log.warning("%s SAFETY NET: %s - no more buys until all %d shares are sold", sym, h.paused, h.qty)
+                self._event(symbol=sym, action="SAFETY NET (buying paused)", reason=h.paused)
+                self.notifier.send(f"{sym}: safety net - buying paused",
+                                   f"{sym} {h.paused}. The bot won't buy more {sym} until it has sold the "
+                                   f"{h.qty} shares it holds (still only at a profit). Nothing was sold.")
             if R.want_add(rule, lv, h, q.ask, hl):
                 self.buy(sym, rule, q, acct, positions, quotes,
                          f"extra buy #{h.adds + 1}: {q.ask:.2f} is {rule.add_step_pct}%+ under last buy "
@@ -302,7 +312,8 @@ class SwingBot:
             hs.append(dict(symbol=sym, qty=h.qty, avg_cost=h.avg_cost, price=price,
                            pnl=(price - h.avg_cost) * h.qty, pnl_pct=(price / h.avg_cost - 1) * 100,
                            sell_at=R.sell_target(self.rule_for(sym, rules), lv, h) if lv else None,
-                           lots=", ".join(f"{l.qty}@{l.price:.2f}" for l in h.lots), opened=h.opened))
+                           lots=", ".join(f"{l.qty}@{l.price:.2f}" for l in h.lots)
+                           + (" | BUYING PAUSED (safety net)" if h.paused else ""), opened=h.opened))
         return {"status": f"Updated {self.clock.now().astimezone(ET):%a %b %d %H:%M} ET - watching "
                           f"{', '.join(rules) or 'nothing'}", "holdings": hs}
 
