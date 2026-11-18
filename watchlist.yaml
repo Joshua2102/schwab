@@ -3,7 +3,12 @@
 # How it trades each stock:
 #   BUY  when price <= average - buy_below  (band units, see below)
 #   SELL when price >= average + sell_above  AND  price >= what you paid + min_profit_pct
+#        AND  price >= what you paid + min_profit_move x the stock's average daily move
 #   It never sells for less than you paid unless you approve it (phone / screen / email).
+#
+# CURRENT SETUP (2026-11-18): sell when it's up HALF a normal day's move from what it paid.
+#   sell_above: -10 switches the "above the average" sell rule off, so only the daily-move target counts.
+#   To go back to the old way: sell_above: 1.0 and min_profit_move: 0
 #   It can hold for days or weeks.
 #
 # average:      sma = simple moving average (every day counts equally)
@@ -21,8 +26,10 @@ defaults:
   average_days: 20
   band: stdev
   buy_below: 2.0
-  sell_above: 1.0
+  sell_above: -10       # off: don't wait for the price to get above its average
   min_profit_pct: 0.5
+  min_profit_move: 0.5  # sell at what you paid + half the stock's average daily move
+  move_days: 5          # "daily move" = average high-to-low range of the last 5 days
   max_adds: 2
   add_step_pct: 3.0
   loss_alert_pct: 8.0
