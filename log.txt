@@ -1,0 +1,133 @@
+=== Session 2026-11-18 ===
+Files reviewed: README.md, config.yaml, watchlist.yaml, requirements.txt, daytrader/history.py,
+  backtests/bull_2023_2026_2/summary.md, backtests/bear_2022_2/summary.md, logs/bot.log (empty)
+Files modified: none in the bot. Created this log.txt.
+
+- Project overview: swing bot in dry_run mode, watchlist AAPL + MSFT. No state/ folder yet (bot never started live-data run).
+- Backtests: 2023-2026 bot +43% vs buy-and-hold +303%; 2022 bot -0.5% vs buy-and-hold -23%.
+  Bot keeps only ~23% of cash invested on average -> big reason it lags in rising markets.
+
+- Analysis: NVDA intraday swings on Tue 2026-11-17 (Yahoo 1-minute bars, 9:30-16:00 ET, 390 bars).
+  Script (scratch, not in repo): zigzag with 1% reversal threshold.
+  Open 156.91, close 155.46 (-0.93%), high 157.46 @9:31, low 150.33 @10:53, range 4.74%.
+  Minute closes: 4 down-moves + 4 up-moves of 1%+ (last up-move still running at close).
+  Including intrabar highs/lows: 5 down + 5 up (extra quick dip/bounce 9:30-9:42).
+
+- Simulated trading rules on Tue 2026-11-17 NVDA minute bars ($1,000 per buy, decide on minute close,
+  fill at next minute's open). Scripts in session scratchpad: nvda_swing_sim.py, nvda_variants.py (not in repo).
+  Buy & hold from open: -$9.27.
+  Single dip-buy, sell +1%: bought 9:37 $155.05, never reached +1% -> +$2.61 on paper at close.
+  LADDER (buy another lot every 1% lower, sell each lot +1% above its own price, max 5 lots):
+    1%: 3 buys, 2 sells, +$24.39 banked, +$2.61 open = +$27.00 (up to $3,000 in use at once).
+    0.5%: +$35.35 | 0.75%: +$40.81 (best) | 1.5%: +$25.92 | 2%: +$33.51.
+  WAIT FOR THE TURN (buy 1% off low, sell 1% off high): +$0.71, 2 of 3 sells at a loss.
+  Caveat: one day only. Ladder piles up lots on a day that falls all day.
+
+- Gmail check: Schwab Developer Portal email 2026-11-16 says the "Trader API - Individual" access request
+  changed to SUBMITTED. No approval ("Ready For Use") email found as of 2026-11-18.
+
+- Real NVDA position (from the 5 Schwab eConfirm emails in 2026, Sep 4 - Nov 17): bought 61 sh on 11/12/26
+  at $164.90 ($10,058.90). Earlier: +1 sh 9/3 @ $225.24, -1 sh 10/30 @ $206.66. Pre-2026 holdings unknown.
+  Tuesday 11/17 with 61 sh held: -$88.76 on the day; -$576.14 vs cost at close.
+  Ladder re-run at that size (12-share lots, max 5 = 60 sh, whole shares):
+    0.5% +$64.87 | 0.75% +$75.06 (peak $7,354 in) | 1% +$49.44 (peak $5,520 in) | 1.5% +$47.41 | 2% +$60.97.
+  Note: the bot's never-sell-below-cost rule would NOT trade the real $164.90 shares on Tuesday (price < cost).
+  Ladder assumes starting from cash. Selling below cost + rebuying within 30 days = wash sale.
+
+- CORRECTION from user: actually held 77 NVDA shares on Tue 11/17 (emails only showed 61; other 16 bought
+  outside the 2026 eConfirm emails, cost unknown). 77 sh: open $12,082.07, close $11,970.04, day -$112.04.
+  Ladder re-run (15-share lots, max 5 = 75 sh): 0.5% +$81.09 | 0.75% +$93.83 (peak $9,193 in)
+    | 1% +$61.80 (peak $6,900 in) | 1.5% +$59.27 | 2% +$76.21.
+
+- Strategy comparison (scratch compare.py; 15-sh lots, max 5; next-minute fills; NVDA 1m Yahoo 10/20-11/17,
+  21 days, NVDA $215.97 -> $155.46 = -28%). Ladder here re-arms from the lowest held lot after a sell
+  (earlier version kept the last buy price), so Tuesday 1% = +$109 here vs +$62 before.
+  TUESDAY: hold -$109 | ladder 1% +$109 | ladder 0.75% +$136 | +bounce +$63 | +5-day-avg filter +$109
+    | ladder day-trade (flat 3:55) +$72 | VWAP snap-back flat +$84 | wait-for-turn +$5 | perfect hindsight +$918.
+  21 DAYS (carried overnight): hold -$4,539 | ladder 1% -$3,958 | ladder 0.75% -$3,956 | +bounce -$4,082
+    | +5-day-avg filter -$760 | ladder day-trade -$742 | VWAP snap-back flat -$71 | wait-for-turn -$34 (115 loss sells).
+  Takeaway: Tuesday's winner (dip ladder) lost ~$4k over the 4-week slide; strategies that go flat at night
+  or skip buying in a downtrend lost far less. Nothing made money over the 4 weeks. Only one falling month tested.
+
+- CORRECTION: compare.py computed the 5-day average from the test window only, so on Tuesday-only it was blank
+  and the filter never applied (reported +$109; really $0, no buys: Tuesday price was below its 5-day avg).
+  With real daily history (avgmove.py), 4-week ladder 1% + 5-day filter = -$901 (not -$760).
+- User idea: sell target = buy price + NVDA's average daily move (avg high-low range, previous 5 days).
+  Avg move going into Tuesday: 6.30% (month range 1.98%-6.33%). Never sells at a loss.
+  TUESDAY: fixed 1% +$109 (4 sells) | full move +$96 paper, 0 sells | 1/2 move +$96 paper, 0 sells
+    | 1/4 move +$77 (1 sell). With 5-day filter: no buys at all.
+  4 WEEKS: fixed 1% -$3,958 | full -$4,204 | 1/2 -$4,264 | 1/4 -$3,951 (all 75 sh stuck).
+    With 5-day filter: fixed 1% -$901 | full -$1,866 | 1/2 -$1,846 | 1/4 -$885.
+  Takeaway: bigger targets sell less often and leave more money stuck in a falling month.
+  1/4 of avg move ~ same as fixed 1%. Bot already supports band: atr (similar idea, measured vs average).
+
+- Branch feat/daily-move-sell-target (not committed yet):
+  daytrader/indicators.py  avg_daily_move(bars, n): average high-low range of last n finished days
+  daytrader/watchlist.py   new settings min_profit_move (default 0 = off), move_days (default 5) + validation
+  daytrader/rules.py       Levels.daily_move; sell_target also requires cost + min_profit_move * daily_move
+  tests/test_bot.py        test_sell_target_daily_move. 16/16 tests pass.  README documents the settings.
+- NVDA bot backtests (daily resolution, $1,000 per buy, $25k account, never sells at a loss).
+  Watchlists in session scratchpad; results in backtests/nvda_move/ (gitignored).
+  2023-01-03..2026-11-17 (NVDA buy&hold +947%):
+    baseline (band sell)          +$1,494 end | realized +$1,734, 19 sells, avg hold 17.8d
+    band + 1/0.5/0.25 move        +$1,537 / +$1,530 / +$1,494  (move adds almost nothing on top of the band)
+    move ONLY (sell_above -10) 1x +$1,742 (39 sells, 4.3d) | 0.5x +$2,052 (66 sells, 1.4d) BEST | 0.25x +$1,710 (78 sells)
+  2022 (NVDA -51%):
+    baseline -$12 end, realized +$306, stuck 45 sh -32.6%
+    move ONLY 1x +$668 | 0.5x +$573 | 0.25x +$654, stuck only -2% to -5%
+  Caveat: bot only had ~1% of the account in NVDA on average ($1,000 buys), so $ totals are small;
+  daily resolution approximates each day with 4 prices. One stock only.
+
+- Committed on branch feat/daily-move-sell-target (not merged to master, not pushed):
+  aafc47e  new min_profit_move / move_days settings (code + test + README)
+  4dc7005  watchlist.yaml: turned ON for all stocks (sell_above -10, min_profit_move 0.5, move_days 5)
+  Checked AAPL/MSFT first (old vs new, realized): AAPL 23-26 +$936 -> +$830 (slightly worse), 2022 +$128 -> +$503;
+  MSFT 23-26 +$441 -> +$715, 2022 $0 -> +$435. Bot still in dry_run mode; Schwab API still "Submitted".
+  log.txt left untracked (not committed).
+
+- Merged feat/daily-move-sell-target into main (fast-forward to 4dc7005). 16/16 tests pass on main.
+  main is 2 commits ahead of GitHub (personal/main) - NOT pushed.
+
+- Buy-and-hold per calendar year (Yahoo, split/dividend adjusted; first open -> last close):
+  NVDA 2022 -50.9% | 2023 +233.6% | 2024 +172.8% | 2025 +37.2% | 2026 YTD(11/17) -17.9% | whole 2022->now +423.6%
+  AAPL 2022 -26.5% | 2023 +48.6%  | 2024 +34.5%  | 2025 +9.7%  | 2026 YTD +29.7%  | whole +102.7%
+  MSFT 2022 -27.8% | 2023 +56.1%  | 2024 +13.6%  | 2025 +14.5% | 2026 YTD +5.2%   | whole +57.0%
+  NVDA $1,000 held 1/3/2023 -> 11/17/2026 = ~$10,504 (+$9,504) vs bot new rule +$2,229 realized ($1,000 buys).
+
+- User idea #2: re-buy on a SMALL dip (price just under its recent average) instead of a deep dip.
+  Tested band pct, buy 0.5%/1% under 3/5/10-day SMA, with the new sell rule (cost + 0.5 daily move). $1,000 buys.
+  Results in backtests/nvda_move/{bull,bear}_{SYM}_b*. Total P&L (incl. stuck shares at last price):
+                         2023-26: NVDA / AAPL / MSFT        2022: NVDA / AAPL / MSFT
+    today's rule (deep)  +$2,052 / +$830  / +$715          +$573 / +$456 / +$350
+    0.5% < 5-day avg     +$3,625 / +$1,994 / +$1,655       -$9   / -$56  / -$72
+    1% < 5-day avg       +$4,188 / +$1,668 / +$1,265       -$162 / -$71  / -$46
+    0.5% < 3-day avg     +$3,862 / +$1,948 / +$1,655       -$58  / -$74  / -$360
+  Takeaway: small-dip re-buy ~doubles profit in rising years but loses slightly in a falling year and
+  leaves more stuck (2022 NVDA: 36 sh at -46%). Still far below buy&hold in 2023-26 (NVDA $1k -> +$9.5k).
+  NOT turned on - watchlist still uses deep-dip buying. Idea: trend switch (small dips in uptrend, deep dips otherwise).
+
+Next steps: when Schwab approves the API, run login.py then bot.py in dry_run and watch it for a few weeks.
+  Decide whether to merge feat/daily-move-sell-target into master. Consider adding NVDA to watchlist.
+
+Known issues: none found in code (not audited).
+Next steps: possibly improve idle-cash usage in strategy; first dry-run start with real Schwab prices.
+
+- SAFETY NET (user request): branch feat/drop-safety-net.
+  New settings drop_stop_pct (0 = off) / drop_stop_days (default 5). If a stock the bot HOLDS falls
+  drop_stop_pct% below its highest close of the last drop_stop_days days, Holding.paused is set (saved in the
+  ledger, survives restarts), the user is notified, and no more buys of that stock happen until every share is
+  sold (paused clears when the holding is gone). It never sells anything itself; sell rules unchanged.
+  Files: indicators.py drop_from_peak; watchlist.py settings+validation; ledger.py Holding.paused;
+  rules.py safety_net_trips + want_add blocked when paused; bot.py trips/notifies in step 2, dashboard shows
+  "BUYING PAUSED"; tests test_safety_net_pauses_buying_until_sold (17/17 pass); README; watchlist.yaml (set to 0 = OFF).
+  NOTE: the bot only ever holds one position per stock + up to max_adds(2) extra buys, so the net can only block
+  those extra buys.
+  Backtests (36 runs, backtests/nvda_move/net_*; total P&L incl. stuck shares, 3 stocks summed):
+                             none     7%/3d    10%/5d   15%/10d
+    deep rule 2023-26      +3,597   +3,565   +3,597   +3,597
+    deep rule 2022         +1,378   +1,115   +1,115   +1,115   (all of the cost is NVDA: +573 -> +309)
+    small-dip 2023-26      +7,274   +6,706   +6,930   +7,021
+    small-dip 2022           -137     -860     -860     -552
+  Takeaway: never helped in these tests. The blocked extra buys were the ones that averaged the cost down and let
+  the bot sell at a profit; blocking them kept money stuck longer. Upside: max money in one stock ~$1,000 instead
+  of ~$2,000. Left OFF pending user decision.
